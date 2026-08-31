@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="وقتي" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="theme-color" content="#16534E" />
+<title>وقتي — وكيلك الذكي لتنظيم الوقت</title>
+<link id="appleIcon" rel="apple-touch-icon" href="" />
+<link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;900&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: 'Tajawal', sans-serif; background: #E9EDE9; -webkit-tap-highlight-color: transparent; }
+  input, select, button { font-family: 'Tajawal', sans-serif; }
+  ::-webkit-scrollbar { display: none; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script>
+  // Draw a simple app icon at runtime and register it as apple-touch-icon
+  (function () {
+    const c = document.createElement("canvas");
+    c.width = 180; c.height = 180;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#16534E";
+    ctx.fillRect(0, 0, 180, 180);
+    ctx.fillStyle = "#D98E3B";
+    ctx.beginPath();
+    ctx.arc(90, 90, 55, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#16534E";
+    ctx.font = "bold 60px Tajawal, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("و", 90, 98);
+    document.getElementById("appleIcon").setAttribute("href", c.toDataURL("image/png"));
+  })();
+</script>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useCallback } = React;
+
+// ---------- localStorage helpers (this file runs standalone, outside Claude) ----------
+function loadKey(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch { return fallback; }
+}
+function saveKey(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { console.error(e); }
+}
+
+// ---------- Direct call to Anthropic using the user's own API key ----------
+async function askClaude(prompt, apiKey) {
+  if (!apiKey) throw new Error("NO_KEY");
+  const response = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
+      "anthropic-dangerous-direct-browser-access": "true",
+    },
+    body: JSON.stringify({
+      model: "claude-sonnet-4-6",
+      max_tokens: 1000,
+      messages: [{ role: "user", content: prompt }],
+    }),
+  });
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error("API_ERROR: " + errText.slice(0, 200));
+  }
+  const data = await response.json();
+  const text = (data.content || []).filter(b => b.type === "text").map(b => b.text).join("\n");
+  const cleaned = text.replace(/```json|```/g, "").trim();
+  return JSON.parse(cleaned);
+}
+
+const todayStr = () => new Date().toISOString().slice(0, 10);
+const uid = () => Math.random().toString(36).slice(2, 10);
+const dayNamesAr = ["الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
+const PRIORITY_STYLES = {
+  high: { label: "عاجل", color: "#C1483B", bg: "#FBEAE7" },
+  medium: { label: "متوسط", color: "#D98E3B", bg: "#FBF1E3" },
+  low: { label: "عادي", color: "#16534E", bg: "#E7F0EE" },
+};
+
+function Icon({ name, size = 18, color = "currentColor" }) {
+  const paths = {
+    plus: "M12 5v14M5 12h14",
+    check: "M20 6L9 17l-5-5",
+    trash: "M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2m2 0v14a2 2 0 01-2 2H8a2 2 0 01-2-2V6h12z",
+    sparkles: "M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5L12 3z",
+    clock: "M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z",
+    list: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
+    calendar: "M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2z",
+    target: "M12 22a10 10 0 100-20 10 10 0 000 20zM12 16a4 4 0 100-8 4 4 0 000 8zM12 12h.01",
+    bot: "M12 8V4H8m8 0h-4m-6 4h16v10a2 2 0 01-2 2H6a2 2 0 01-2-2V8z",
+    x: "M18 6L6 18M6 6l12 12",
+    settings: "M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09a1.65 1.65 0 00-1-1.51 1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09a1.65 1.65 0 001.51-1 1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z",
+    chevron: "M9 18l6-6-6-6",
+    loader: "M12 2v4m0 12v4m10-10h-4M6 12H2m15.36-6.36l-2.83 2.83M9.47 14.53l-2.83 2.83m0-9.9l2.83 2.83m5.06 5.06l2.83 2.83",
+    alert: "M12 9v4m0 4h.01M12 2L2 21h20L12 2z",
+  };
+  const spin = name === "loader";
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2"
+      strokeLinecap="round" strokeLinejoin="round"
+      style={spin ? { animation: "spin 1s linear infinite" } : {}}>
+      <path d={paths[name] || ""} />
+      <style>{"@keyframes spin { to { transform: rotate(360deg); } }"}</style>
+    </svg>
+  );
+}
+
+function App() {
+  const [activeTab, setActiveTab] = useState("today");
+  const [tasks, setTasksState] = useState(() => loadKey("waqti:tasks", []));
+  const [goals, setGoalsState] = useState(() => loadKey("waqti:goals", []));
+  const [blocks, setBlocksState] = useState(() => loadKey("waqti:blocks", []));
+  const [apiKey, setApiKeyState] = useState(() => loadKey("waqti:apiKey", ""));
+  const [error, setError] = useState("");
+
+  const setTasks = useCallback((n) => { setTasksState(n); saveKey("waqti:tasks", n); }, []);
+  const setGoals = useCallback((n) => { setGoalsState(n); saveKey("waqti:goals", n); }, []);
+  const setBlocks = useCallback((n) => { setBlocksState(n); saveKey("waqti:blocks", n); }, []);
+  const setApiKey = useCallback((n) => { setApiKeyState(n); saveKey("waqti:apiKey", n); }, []);
+
+  const flash = (msg) => { setError(msg); setTimeout(() => setError(""), 4000); };
+
+  const tabs = [
+    { id: "today", label: "اليوم", icon: "clock" },
+    { id: "tasks", label: "المهام", icon: "list" },
+    { id: "schedule", label: "الجدول", icon: "calendar" },
+    { id: "goals", label: "الأهداف", icon: "target" },
+    { id: "assistant", label: "المساعد", icon: "bot" },
+    { id: "settings", label: "الإعدادات", icon: "settings" },
+  ];
+
+  return (
+    <div style={{ minHeight: "100vh", color: "#16221F" }}>
+      <div style={{ maxWidth: 720, margin: "0 auto", padding: "24px 16px 100px" }}>
+        <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
+          <div>
+            <h1 style={{ fontSize: 30, fontWeight: 900, color: "#16534E", margin: 0 }}>وقتي</h1>
+            <p style={{ fontSize: 13, color: "#5C6B67", margin: "2px 0 0" }}>وكيلك الذكي لتنظيم الوقت</p>
+          </div>
+          <div style={{ textAlign: "left", fontFamily: "'JetBrains Mono', monospace" }}>
+            <div style={{ fontSize: 11, color: "#5C6B67" }}>{dayNamesAr[new Date().getDay()]}</div>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>{todayStr()}</div>
+          </div>
+        </header>
+
+        {error && (
+          <div style={{ marginBottom: 16, display: "flex", gap: 8, alignItems: "center", background: "#FBEAE7", border: "1px solid rgba(193,72,59,0.3)", color: "#C1483B", fontSize: 13, padding: "8px 12px", borderRadius: 12 }}>
+            <Icon name="alert" size={16} /> {error}
+          </div>
+        )}
+
+        {activeTab === "today" && <TodayView {...{ tasks, blocks, setTasks, setBlocks, flash, apiKey }} />}
+        {activeTab === "tasks" && <TasksView {...{ tasks, setTasks }} />}
+        {activeTab === "schedule" && <ScheduleView {...{ blocks, setBlocks }} />}
+        {activeTab === "goals" && <GoalsView {...{ goals, setGoals, tasks, setTasks, flash, apiKey }} />}
+        {activeTab === "assistant" && <AssistantView {...{ setTasks, tasks, setBlocks, blocks, flash, apiKey }} />}
+        {activeTab === "settings" && <SettingsView {...{ apiKey, setApiKey, flash }} />}
+      </div>
+
+      <nav style={{ position: "fixed", bottom: 0, insetInline: 0, background: "white", borderTop: "1px solid rgba(22,83,78,0.1)", paddingBottom: "env(safe-area-inset-bottom)" }}>
+        <div style={{ maxWidth: 720, margin: "0 auto", display: "grid", gridTemplateColumns: "repeat(6, 1fr)" }}>
+          {tabs.map(t => {
+            const active = activeTab === t.id;
+            return (
+              <button key={t.id} onClick={() => setActiveTab(t.id)}
+                style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 3, padding: "10px 2px", background: "none", border: "none", color: active ? "#16534E" : "#8A948F" }}>
+                <Icon name={t.icon} size={19} />
+                <span style={{ fontSize: 10, fontWeight: 600 }}>{t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    </div>
+  );
+}
+
+function Card({ children, style }) {
+  return <div style={{ background: "white", borderRadius: 16, padding: 16, boxShadow: "0 1px 2px rgba(0,0,0,0.04)", ...style }}>{children}</div>;
+}
+function TextInput(props) {
+  return <input {...props} style={{ flex: 1, background: "#F4F7F5", borderRadius: 12, padding: "10px 12px", fontSize: 14, border: "none", outline: "none", width: "100%", ...(props.style || {}) }} />;
+}
+function PrimaryButton({ children, ...props }) {
+  return <button {...props} style={{ background: "#16534E", color: "white", borderRadius: 12, padding: "0 16px", border: "none", display: "flex", alignItems: "center", justifyContent: "center", ...(props.style||{}) }}>{children}</button>;
+}
+function AiButton({ children, loading, ...props }) {
+  return (
+    <button {...props} disabled={loading || props.disabled} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700, color: "white", background: "#D98E3B", borderRadius: 999, padding: "6px 12px", border: "none", opacity: (loading || props.disabled) ? 0.6 : 1 }}>
+      <Icon name={loading ? "loader" : "sparkles"} size={14} color="white" />{children}
+    </button>
+  );
+}
+function TaskRow({ task, onToggle, onDelete }) {
+  const p = PRIORITY_STYLES[task.priority] || PRIORITY_STYLES.medium;
+  return (
+    <li style={{ listStyle: "none", display: "flex", alignItems: "center", gap: 10, background: "#F4F7F5", borderRadius: 12, padding: "10px 12px", marginBottom: 8 }}>
+      <button onClick={onToggle} style={{ width: 20, height: 20, borderRadius: "50%", border: "2px solid " + (task.done ? "#16534E" : "#B7C0BC"), background: task.done ? "#16534E" : "transparent", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+        {task.done && <Icon name="check" size={11} color="white" />}
+      </button>
+      <span style={{ flex: 1, fontSize: 14, textDecoration: task.done ? "line-through" : "none", color: task.done ? "#8A948F" : "#16221F" }}>{task.title}</span>
+      <span style={{ fontSize: 10, fontWeight: 700, padding: "2px 8px", borderRadius: 999, color: p.color, background: p.bg }}>{p.label}</span>
+      {onDelete && <button onClick={onDelete} style={{ background: "none", border: "none", color: "#8A948F" }}><Icon name="trash" size={15} /></button>}
+    </li>
+  );
+}
+
+function NoKeyNotice() {
+  return (
+    <div style={{ fontSize: 12, color: "#8A948F", marginTop: 8 }}>
+      ميزات الذكاء الاصطناعي تحتاج مفتاح Anthropic API — أضفه من تبويب «الإعدادات».
+    </div>
+  );
+}
+
+function TodayView({ tasks, blocks, setTasks, setBlocks, flash, apiKey }) {
+  const [quick, setQuick] = useState("");
+  const [planning, setPlanning] = useState(false);
+  const [proposal, setProposal] = useState(null);
+  const today = todayStr();
+  const todaysTasks = tasks.filter(t => !t.done && (t.dueDate === today || (t.dueDate && t.dueDate < today)));
+  const todaysBlocks = blocks.filter(b => b.date === today).sort((a,b) => a.start.localeCompare(b.start));
+
+  const addQuick = () => {
+    if (!quick.trim()) return;
+    setTasks([...tasks, { id: uid(), title: quick.trim(), dueDate: today, priority: "medium", done: false }]);
+    setQuick("");
+  };
+  const toggleDone = (id) => setTasks(tasks.map(t => t.id === id ? { ...t, done: !t.done } : t));
+
+  const generatePlan = async () => {
+    if (!apiKey) { flash("أضف مفتاح API من الإعدادات أولاً."); return; }
+    if (todaysTasks.length === 0) { flash("لا توجد مهام معلّقة لليوم لترتيبها."); return; }
+    setPlanning(true);
+    try {
+      const busy = todaysBlocks.map(b => `${b.start}-${b.end}: ${b.title}`).join(", ") || "لا يوجد";
+      const list = todaysTasks.map(t => `- ${t.title} (أولوية: ${t.priority})`).join("\n");
+      const prompt = `أنت مساعد جدولة وقت. رتّب المهام التالية ضمن ساعات العمل من 09:00 إلى 21:00، بعيداً عن الأوقات المشغولة التالية: ${busy}.\nالمهام:\n${list}\nأعطني فقط مصفوفة JSON بدون أي نص إضافي، كل عنصر فيها: {"title": "...", "start": "HH:MM", "end": "HH:MM"}.`;
+      const plan = await askClaude(prompt, apiKey);
+      setProposal(Array.isArray(plan) ? plan : []);
+    } catch (e) { flash("تعذّر توليد الخطة — تحقق من مفتاح API الخاص بك."); }
+    finally { setPlanning(false); }
+  };
+  const acceptPlan = () => {
+    setBlocks([...blocks, ...proposal.map(p => ({ id: uid(), date: today, start: p.start, end: p.end, title: p.title }))]);
+    setProposal(null);
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <Card>
+        <div style={{ display: "flex", gap: 8 }}>
+          <TextInput value={quick} onChange={e => setQuick(e.target.value)} onKeyDown={e => e.key === "Enter" && addQuick()} placeholder="أضف مهمة سريعة لليوم..." />
+          <PrimaryButton onClick={addQuick}><Icon name="plus" size={18} color="white" /></PrimaryButton>
+        </div>
+      </Card>
+      <Card>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+          <h2 style={{ margin: 0, fontWeight: 700, fontSize: 16 }}>مهام معلّقة اليوم</h2>
+          <AiButton onClick={generatePlan} loading={planning}>ترتيب ذكي لليوم</AiButton>
+        </div>
+        {!apiKey && <NoKeyNotice />}
+        {todaysTasks.length === 0 && <p style={{ fontSize: 14, color: "#8A948F" }}>لا توجد مهام معلّقة اليوم 🎉</p>}
+        <ul style={{ padding: 0, margin: 0 }}>{todaysTasks.map(t => <TaskRow key={t.id} task={t} onToggle={() => toggleDone(t.id)} />)}</ul>
+      </Card>
+      {proposal && (
+        <Card style={{ border: "2px solid #D98E3B" }}>
+          <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 700, color: "#D98E3B", display: "flex", alignItems: "center", gap: 6 }}><Icon name="sparkles" size={16} color="#D98E3B" /> اقتراح الجدول</h3>
+          <ul style={{ padding: 0, margin: "0 0 12px", listStyle: "none" }}>
+            {proposal.map((p, i) => (
+              <li key={i} style={{ display: "flex", justifyContent: "space-between", fontSize: 14, background: "#F4F7F5", borderRadius: 10, padding: "8px 12px", marginBottom: 6 }}>
+                <span>{p.title}</span><span style={{ fontFamily: "'JetBrains Mono', monospace", color: "#5C6B67" }}>{p.start}–{p.end}</span>
+              </li>
+            ))}
+          </ul>
+          <div style={{ display: "flex", gap: 8 }}>
+            <PrimaryButton onClick={acceptPlan} style={{ flex: 1, padding: "10px 0", fontSize: 14, fontWeight: 700 }}>اعتماد الجدول</PrimaryButton>
+            <button onClick={() => setProposal(null)} style={{ padding: "0 16px", borderRadius: 12, border: "1px solid rgba(22,83,78,0.2)", background: "white", fontSize: 14 }}>إلغاء</button>
+          </div>
+        </Card>
+      )}
+      <Card>
+        <h2 style={{ margin: "0 0 12px", fontWeight: 700, fontSize: 16 }}>الخط الزمني</h2>
+        {todaysBlocks.length === 0 && <p style={{ fontSize: 14, color: "#8A948F" }}>لا توجد أوقات محجوزة اليوم.</p>}
+        <div style={{ position: "relative", borderRight: "2px solid rgba(22,83,78,0.15)", marginRight: 8 }}>
+          {todaysBlocks.map(b => (
+            <div key={b.id} style={{ position: "relative", paddingRight: 16, marginBottom: 16 }}>
+              <div style={{ position: "absolute", right: -9, top: 2, width: 16, height: 16, borderRadius: "50%", background: "#16534E" }} />
+              <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 12, color: "#5C6B67" }}>{b.start} – {b.end}</div>
+              <div style={{ fontSize: 14, fontWeight: 500 }}>{b.title}</div>
+            </div>
+          ))}
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+function TasksView({ tasks, setTasks }) {
+  const [title, setTitle] = useState(""); const [priority, setPriority] = useState("medium");
+  const [dueDate, setDueDate] = useState(""); const [filter, setFilter] = useState("all");
+  const add = () => { if (!title.trim()) return; setTasks([...tasks, { id: uid(), title: title.trim(), priority, dueDate: dueDate || null, done: false }]); setTitle(""); setDueDate(""); };
+  const toggleDone = (id) => setTasks(tasks.map(t => t.id === id ? { ...t, done: !t.done } : t));
+  const remove = (id) => setTasks(tasks.filter(t => t.id !== id));
+  const filtered = tasks.filter(t => filter === "all" || (filter === "open" ? !t.done : t.done));
+  const sorted = [...filtered].sort((a,b) => (a.done === b.done ? 0 : a.done ? 1 : -1));
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <Card style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <TextInput value={title} onChange={e => setTitle(e.target.value)} placeholder="عنوان المهمة" />
+        <div style={{ display: "flex", gap: 8 }}>
+          <select value={priority} onChange={e => setPriority(e.target.value)} style={{ background: "#F4F7F5", borderRadius: 12, padding: "10px 8px", border: "none", fontSize: 14 }}>
+            <option value="high">عاجل</option><option value="medium">متوسط</option><option value="low">عادي</option>
+          </select>
+          <input type="date" value={dueDate} onChange={e => setDueDate(e.target.value)} style={{ flex: 1, background: "#F4F7F5", borderRadius: 12, padding: "10px", border: "none", fontSize: 14 }} />
+          <PrimaryButton onClick={add}><Icon name="plus" size={18} color="white" /></PrimaryButton>
+        </div>
+      </Card>
+      <div style={{ display: "flex", gap: 8 }}>
+        {[["all","الكل"],["open","معلّقة"],["done","منجزة"]].map(([id,label]) => (
+          <button key={id} onClick={() => setFilter(id)} style={{ fontSize: 12, fontWeight: 700, padding: "6px 14px", borderRadius: 999, border: "none", background: filter===id ? "#16534E" : "white", color: filter===id ? "white" : "#5C6B67" }}>{label}</button>
+        ))}
+      </div>
+      <ul style={{ padding: 0, margin: 0 }}>
+        {sorted.map(t => <TaskRow key={t.id} task={t} onToggle={() => toggleDone(t.id)} onDelete={() => remove(t.id)} />)}
+        {sorted.length === 0 && <p style={{ fontSize: 14, color: "#8A948F", textAlign: "center", padding: "24px 0" }}>لا توجد مهام هنا.</p>}
+      </ul>
+    </div>
+  );
+}
+
+function ScheduleView({ blocks, setBlocks }) {
+  const [dayOffset, setDayOffset] = useState(0);
+  const date = new Date(); date.setDate(date.getDate() + dayOffset);
+  const dateStr = date.toISOString().slice(0, 10);
+  const [title, setTitle] = useState(""); const [start, setStart] = useState("09:00"); const [end, setEnd] = useState("10:00");
+  const dayBlocks = blocks.filter(b => b.date === dateStr).sort((a,b) => a.start.localeCompare(b.start));
+  const add = () => { if (!title.trim()) return; setBlocks([...blocks, { id: uid(), date: dateStr, start, end, title: title.trim() }]); setTitle(""); };
+  const remove = (id) => setBlocks(blocks.filter(b => b.id !== id));
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <Card style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <button onClick={() => setDayOffset(dayOffset - 1)} style={{ background: "none", border: "none" }}><span style={{ display:"inline-block", transform:"rotate(180deg)" }}><Icon name="chevron" size={18} /></span></button>
+        <div style={{ textAlign: "center" }}>
+          <div style={{ fontWeight: 700 }}>{dayNamesAr[date.getDay()]}</div>
+          <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 12, color: "#5C6B67" }}>{dateStr}</div>
+        </div>
+        <button onClick={() => setDayOffset(dayOffset + 1)} style={{ background: "none", border: "none" }}><Icon name="chevron" size={18} /></button>
+      </Card>
+      <Card style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <TextInput value={title} onChange={e => setTitle(e.target.value)} placeholder="عنوان الحدث" />
+        <div style={{ display: "flex", gap: 8 }}>
+          <input type="time" value={start} onChange={e => setStart(e.target.value)} style={{ flex: 1, background: "#F4F7F5", borderRadius: 12, padding: "10px", border: "none", fontSize: 14 }} />
+          <input type="time" value={end} onChange={e => setEnd(e.target.value)} style={{ flex: 1, background: "#F4F7F5", borderRadius: 12, padding: "10px", border: "none", fontSize: 14 }} />
+          <PrimaryButton onClick={add}><Icon name="plus" size={18} color="white" /></PrimaryButton>
+        </div>
+      </Card>
+      <Card>
+        {dayBlocks.length === 0 && <p style={{ fontSize: 14, color: "#8A948F", textAlign: "center", padding: "16px 0" }}>لا توجد أحداث في هذا اليوم.</p>}
+        <ul style={{ padding: 0, margin: 0, listStyle: "none" }}>
+          {dayBlocks.map(b => (
+            <li key={b.id} style={{ display: "flex", alignItems: "center", gap: 10, background: "#F4F7F5", borderRadius: 12, padding: "10px 12px", marginBottom: 8 }}>
+              <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 12, color: "#16534E", fontWeight: 700, width: 96, flexShrink: 0 }}>{b.start}–{b.end}</span>
+              <span style={{ flex: 1, fontSize: 14 }}>{b.title}</span>
+              <button onClick={() => remove(b.id)} style={{ background: "none", border: "none", color: "#8A948F" }}><Icon name="trash" size={15} /></button>
+            </li>
+          ))}
+        </ul>
+      </Card>
+    </div>
+  );
+}
+
+function ProgressRing({ pct }) {
+  const deg = Math.round(pct * 3.6);
+  return (
+    <div style={{ width: 48, height: 48, borderRadius: "50%", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", background: `conic-gradient(#D98E3B ${deg}deg, #E9EDE9 0deg)` }}>
+      <div style={{ width: 36, height: 36, borderRadius: "50%", background: "white", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11, fontWeight: 700, color: "#16534E" }}>{pct}%</div>
+    </div>
+  );
+}
+
+function GoalsView({ goals, setGoals, tasks, setTasks, flash, apiKey }) {
+  const [title, setTitle] = useState(""); const [targetDate, setTargetDate] = useState("");
+  const [breaking, setBreaking] = useState(null);
+  const add = () => { if (!title.trim()) return; setGoals([...goals, { id: uid(), title: title.trim(), targetDate: targetDate || null }]); setTitle(""); setTargetDate(""); };
+  const remove = (id) => { setGoals(goals.filter(g => g.id !== id)); setTasks(tasks.filter(t => t.goalId !== id)); };
+  const breakdown = async (goal) => {
+    if (!apiKey) { flash("أضف مفتاح API من الإعدادات أولاً."); return; }
+    setBreaking(goal.id);
+    try {
+      const prompt = `أنت مساعد تخطيط أهداف. قسّم الهدف التالي إلى 4 إلى 7 مهام فرعية عملية، موزّعة منطقيًا حتى الموعد النهائي إن وُجد.\nالهدف: "${goal.title}"\nالموعد النهائي: ${goal.targetDate || "غير محدد"}\nأعطني فقط مصفوفة JSON بدون أي نص إضافي، كل عنصر: {"title": "...", "dueDate": "YYYY-MM-DD أو null"}.`;
+      const steps = await askClaude(prompt, apiKey);
+      const newTasks = (Array.isArray(steps) ? steps : []).map(s => ({ id: uid(), title: s.title, dueDate: s.dueDate || null, priority: "medium", done: false, goalId: goal.id }));
+      setTasks([...tasks, ...newTasks]);
+      flash(`تمت إضافة ${newTasks.length} مهمة فرعية للهدف.`);
+    } catch { flash("تعذّر تقسيم الهدف — تحقق من مفتاح API."); }
+    finally { setBreaking(null); }
+  };
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <Card style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <TextInput value={title} onChange={e => setTitle(e.target.value)} placeholder="هدف طويل المدى..." />
+        <div style={{ display: "flex", gap: 8 }}>
+          <input type="date" value={targetDate} onChange={e => setTargetDate(e.target.value)} style={{ flex: 1, background: "#F4F7F5", borderRadius: 12, padding: "10px", border: "none", fontSize: 14 }} />
+          <PrimaryButton onClick={add}><Icon name="plus" size={18} color="white" /></PrimaryButton>
+        </div>
+      </Card>
+      {!apiKey && <NoKeyNotice />}
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        {goals.map(g => {
+          const subtasks = tasks.filter(t => t.goalId === g.id);
+          const done = subtasks.filter(t => t.done).length;
+          const pct = subtasks.length ? Math.round((done / subtasks.length) * 100) : 0;
+          return (
+            <Card key={g.id}>
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <ProgressRing pct={pct} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{g.title}</div>
+                  <div style={{ fontSize: 11, color: "#8A948F" }}>{g.targetDate ? `الموعد: ${g.targetDate}` : "بدون موعد محدد"} · {subtasks.length} مهمة فرعية</div>
+                </div>
+                <button onClick={() => remove(g.id)} style={{ background: "none", border: "none", color: "#8A948F" }}><Icon name="trash" size={15} /></button>
+              </div>
+              <div style={{ marginTop: 12 }}>
+                <AiButton onClick={() => breakdown(g)} loading={breaking === g.id}>قسّم الهدف بالذكاء الاصطناعي</AiButton>
+              </div>
+              {subtasks.length > 0 && (
+                <ul style={{ marginTop: 12, padding: 0, listStyle: "none" }}>
+                  {subtasks.map(t => (
+                    <li key={t.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14, marginBottom: 6 }}>
+                      <button onClick={() => setTasks(tasks.map(x => x.id === t.id ? { ...x, done: !x.done } : x))} style={{ width: 16, height: 16, borderRadius: "50%", border: "2px solid " + (t.done ? "#16534E" : "#B7C0BC"), background: t.done ? "#16534E" : "transparent", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                        {t.done && <Icon name="check" size={9} color="white" />}
+                      </button>
+                      <span style={{ textDecoration: t.done ? "line-through" : "none", color: t.done ? "#8A948F" : "#16221F" }}>{t.title}</span>
+                      {t.dueDate && <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, color: "#8A948F", marginRight: "auto" }}>{t.dueDate}</span>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+          );
+        })}
+        {goals.length === 0 && <p style={{ fontSize: 14, color: "#8A948F", textAlign: "center", padding: "24px 0" }}>أضف أول هدف طويل المدى لك.</p>}
+      </div>
+    </div>
+  );
+}
+
+function AssistantView({ setTasks, tasks, setBlocks, blocks, flash, apiKey }) {
+  const [input, setInput] = useState(""); const [loading, setLoading] = useState(false); const [preview, setPreview] = useState(null);
+  const send = async () => {
+    if (!input.trim()) return;
+    if (!apiKey) { flash("أضف مفتاح API من الإعدادات أولاً."); return; }
+    setLoading(true); setPreview(null);
+    try {
+      const prompt = `اليوم هو ${todayStr()}. حلّل الطلب التالي وحوّله إلى JSON فقط بدون أي نص إضافي بأحد الشكلين:\nمهمة: {"type":"task","title":"...","dueDate":"YYYY-MM-DD أو null","priority":"high|medium|low"}\nأو موعد: {"type":"event","title":"...","date":"YYYY-MM-DD","start":"HH:MM","end":"HH:MM"}\nالطلب: "${input.trim()}"`;
+      const result = await askClaude(prompt, apiKey);
+      setPreview(result);
+    } catch { flash("لم أفهم الطلب — تحقق من مفتاح API أو أعد الصياغة."); }
+    finally { setLoading(false); }
+  };
+  const confirm = () => {
+    if (preview.type === "task") setTasks([...tasks, { id: uid(), title: preview.title, dueDate: preview.dueDate || null, priority: preview.priority || "medium", done: false }]);
+    else if (preview.type === "event") setBlocks([...blocks, { id: uid(), date: preview.date, start: preview.start, end: preview.end, title: preview.title }]);
+    setPreview(null); setInput(""); flash("تمت الإضافة بنجاح ✅");
+  };
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <Card>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, color: "#16534E" }}><Icon name="bot" size={18} color="#16534E" /><h2 style={{ margin: 0, fontWeight: 700, fontSize: 16 }}>المساعد الذكي</h2></div>
+        <p style={{ fontSize: 13, color: "#5C6B67", marginBottom: 12 }}>اكتب طلبك بلغة طبيعية، مثل: «ذكرني اجتماع بكرة الساعة 4 مع فريق التسويق».</p>
+        {!apiKey && <NoKeyNotice />}
+        <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+          <TextInput value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => e.key === "Enter" && send()} placeholder="اكتب طلبك هنا..." />
+          <PrimaryButton onClick={send} disabled={loading} style={{ background: "#16534E", opacity: loading ? 0.6 : 1 }}><Icon name={loading ? "loader" : "sparkles"} size={18} color="white" /></PrimaryButton>
+        </div>
+      </Card>
+      {preview && (
+        <Card style={{ border: "2px solid #D98E3B" }}>
+          <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 700, color: "#D98E3B" }}>هل تريد إضافة هذا؟</h3>
+          <div style={{ background: "#F4F7F5", borderRadius: 12, padding: 12, fontSize: 14 }}>
+            <div style={{ fontWeight: 600 }}>{preview.title}</div>
+            {preview.type === "task"
+              ? <div style={{ fontSize: 12, color: "#5C6B67" }}>مهمة · {preview.dueDate || "بدون تاريخ"} · أولوية {PRIORITY_STYLES[preview.priority]?.label || preview.priority}</div>
+              : <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 12, color: "#5C6B67" }}>موعد · {preview.date} · {preview.start}–{preview.end}</div>}
+          </div>
+          <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+            <PrimaryButton onClick={confirm} style={{ flex: 1, padding: "10px 0", fontSize: 14, fontWeight: 700 }}>تأكيد الإضافة</PrimaryButton>
+            <button onClick={() => setPreview(null)} style={{ padding: "0 16px", borderRadius: 12, border: "1px solid rgba(22,83,78,0.2)", background: "white", fontSize: 14, display:"flex", alignItems:"center", gap:4 }}><Icon name="x" size={14} /> إلغاء</button>
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function SettingsView({ apiKey, setApiKey, flash }) {
+  const [draft, setDraft] = useState(apiKey);
+  const save = () => { setApiKey(draft.trim()); flash("تم حفظ المفتاح على جهازك فقط."); };
+  const clearAll = () => {
+    if (!confirm("هل أنت متأكد؟ سيتم حذف جميع المهام والأهداف والجدول نهائيًا من هذا الجهاز.")) return;
+    localStorage.removeItem("waqti:tasks"); localStorage.removeItem("waqti:goals"); localStorage.removeItem("waqti:blocks");
+    location.reload();
+  };
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <Card>
+        <h2 style={{ margin: "0 0 8px", fontWeight: 700, fontSize: 16 }}>مفتاح Anthropic API</h2>
+        <p style={{ fontSize: 13, color: "#5C6B67", marginBottom: 12 }}>
+          هذا التطبيق مستقل تمامًا ولا يمر عبر Claude — لتشغيل ميزات الذكاء الاصطناعي (الترتيب الذكي، تقسيم الأهداف، المساعد) تحتاج مفتاح API الخاص بك من console.anthropic.com. يُحفظ المفتاح على جهازك فقط ولا يُرسل لأي مكان سوى Anthropic مباشرة عند الاستخدام.
+        </p>
+        <input type="password" value={draft} onChange={e => setDraft(e.target.value)} placeholder="sk-ant-..." style={{ width: "100%", background: "#F4F7F5", borderRadius: 12, padding: "10px 12px", border: "none", fontSize: 14, fontFamily: "'JetBrains Mono', monospace", marginBottom: 10 }} />
+        <PrimaryButton onClick={save} style={{ width: "100%", padding: "10px 0", fontSize: 14, fontWeight: 700 }}>حفظ المفتاح</PrimaryButton>
+      </Card>
+      <Card>
+        <h2 style={{ margin: "0 0 8px", fontWeight: 700, fontSize: 16, color: "#C1483B" }}>منطقة الخطر</h2>
+        <p style={{ fontSize: 13, color: "#5C6B67", marginBottom: 12 }}>حذف جميع بياناتك (المهام، الأهداف، الجدول) من هذا الجهاز نهائيًا.</p>
+        <button onClick={clearAll} style={{ width: "100%", padding: "10px 0", borderRadius: 12, border: "1px solid #C1483B", color: "#C1483B", background: "white", fontSize: 14, fontWeight: 700 }}>مسح جميع البيانات</button>
+      </Card>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
